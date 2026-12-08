@@ -1,0 +1,1619 @@
+name: Build GBA Prompt Forge APK (Android 4.2 - 17)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '7.6.4'
+
+      - name: Generate GBA Prompt Forge Project (Android 4.2.2 - 17)
+        run: |
+          mkdir -p app/src/main/java/com/gbamaker/forge
+          mkdir -p app/src/main/res/drawable
+
+          # === AUTO-ATTACH USER ICON OR GENERATE GBA FORGE ICON ===
+          USER_ICON=""
+          for f in icon.png icon.jpg icon.jpeg icon.webp ICON.png ICON.jpg; do
+            if [ -f "$f" ]; then
+              USER_ICON="$f"
+              break
+            fi
+          done
+
+          if [ -n "$USER_ICON" ]; then
+            if command -v convert >/dev/null 2>&1; then
+              convert "$USER_ICON" -resize 192x192^ -gravity center -extent 192x192 app/src/main/res/drawable/app_icon.png
+            else
+              EXT="${USER_ICON##*.}"
+              EXT_LOW=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
+              if [ "$EXT_LOW" = "jpeg" ]; then EXT_LOW="jpg"; fi
+              cp "$USER_ICON" "app/src/main/res/drawable/app_icon.$EXT_LOW"
+            fi
+          else
+            python3 - << 'PYEOF'
+          import struct, zlib
+          W, H = 192, 192
+          rows = []
+          for y in range(H):
+              row = bytearray([0])
+              for x in range(W):
+                  r, g, b = 18, 22, 34
+                  # Neon cyan-bordered forge cartridge
+                  if 26 <= x <= 166 and 22 <= y <= 170:
+                      r, g, b = 32, 38, 56
+                      if x <= 32 or x >= 160 or y <= 28 or y >= 164:
+                          r, g, b = 56, 232, 255
+                  # Inner emerald pixel screen
+                  if 44 <= x <= 148 and 44 <= y <= 116:
+                      r, g, b = 22, 46, 36
+                      # Pixel brackets { } representing JSON-to-Game Forge
+                      if (60 <= x <= 68 and 56 <= y <= 104) or (124 <= x <= 132 and 56 <= y <= 104):
+                          r, g, b = 163, 230, 53
+                      if (68 <= x <= 76 and (56 <= y <= 64 or 96 <= y <= 104)) or (116 <= x <= 124 and (56 <= y <= 64 or 96 <= y <= 104)):
+                          r, g, b = 163, 230, 53
+                      # Center pixel star
+                      if 88 <= x <= 104 and 72 <= y <= 88:
+                          r, g, b = 250, 204, 21
+                  # Bottom D-Pad + Buttons
+                  if (52 <= x <= 84 and 138 <= y <= 148) or (63 <= x <= 73 and 127 <= y <= 159):
+                      r, g, b = 163, 230, 53
+                  if ((x - 134)**2 + (y - 138)**2) <= 10**2 or ((x - 112)**2 + (y - 148)**2) <= 10**2:
+                      r, g, b = 255, 92, 119
+                  row.extend((r, g, b, 255))
+              rows.append(bytes(row))
+          raw = b"".join(rows)
+          def chunk(tag, data):
+              return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+          png = b"\x89PNG\r\n\x1a\n"
+          png += chunk(b"IHDR", struct.pack("!IIBBBBB", W, H, 8, 6, 0, 0, 0))
+          png += chunk(b"IDAT", zlib.compress(raw, 9))
+          png += chunk(b"IEND", b"")
+          with open("app/src/main/res/drawable/app_icon.png", "wb") as out:
+              out.write(png)
+          PYEOF
+          fi
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "GBAPromptForge"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '7.4.2' apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.gbamaker.forge'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.gbamaker.forge"
+                  minSdk 17
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0-forge"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+              signingConfigs {
+                  debug {
+                      enableV1Signing true
+                      enableV2Signing true
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.debug
+                      minifyEnabled false
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+
+              <application
+                  android:icon="@drawable/app_icon"
+                  android:label="GBA Prompt Forge"
+                  android:allowBackup="true"
+                  android:hardwareAccelerated="true"
+                  android:theme="@android:style/Theme.Holo.NoActionBar.Fullscreen">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          # === 1. SOUNDFX.JAVA (8-BIT CHIPTUNE FEEDBACK) ===
+          cat << 'EOF' > app/src/main/java/com/gbamaker/forge/SoundFX.java
+          package com.gbamaker.forge;
+
+          import android.media.AudioFormat;
+          import android.media.AudioManager;
+          import android.media.AudioTrack;
+          import java.util.concurrent.LinkedBlockingQueue;
+
+          public class SoundFX {
+              public static final int SFX_BLIP = 0;
+              public static final int SFX_BUMP = 1;
+              public static final int SFX_WARP = 2;
+              public static final int SFX_BUILD = 3;
+              public static final int SFX_HIT = 4;
+              public static final int SFX_WIN = 5;
+
+              private static final int SR = 16000;
+              private static volatile boolean enabled = true;
+              private static volatile boolean started = false;
+              private static final LinkedBlockingQueue<Integer> queue = new LinkedBlockingQueue<Integer>();
+              private static short[][] bank;
+
+              public static synchronized void init() {
+                  if (started) return;
+                  started = true;
+                  buildBank();
+                  Thread t = new Thread(new Runnable() {
+                      @Override
+                      @SuppressWarnings("deprecation")
+                      public void run() {
+                          AudioTrack at = null;
+                          try {
+                              int minBuf = AudioTrack.getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                              at = new AudioTrack(AudioManager.STREAM_MUSIC, SR,
+                                      AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                                      Math.max(minBuf, 4096), AudioTrack.MODE_STREAM);
+                              at.play();
+                              while (started) {
+                                  Integer id = queue.take();
+                                  if (!enabled || id == null || id < 0 || id >= bank.length) continue;
+                                  if (bank[id] != null) at.write(bank[id], 0, bank[id].length);
+                              }
+                          } catch (Exception e) {
+                              started = false;
+                          } finally {
+                              if (at != null) {
+                                  try { at.stop(); at.release(); } catch (Exception ignored) {}
+                              }
+                          }
+                      }
+                  }, "ForgeAudio");
+                  t.setDaemon(true);
+                  t.start();
+              }
+
+              public static void play(int id) {
+                  if (!enabled) return;
+                  if (!started) init();
+                  if (queue.size() > 2) queue.clear();
+                  queue.offer(id);
+              }
+
+              private static void buildBank() {
+                  bank = new short[6][];
+                  for (int type = 0; type < 6; type++) {
+                      int ms = (type == SFX_WIN || type == SFX_BUILD) ? 320 : (type == SFX_BLIP ? 55 : 115);
+                      int n = (SR * ms) / 1000;
+                      short[] buf = new short[n + 60];
+                      double phase = 0.0;
+                      for (int i = 0; i < n; i++) {
+                          double p = (double) i / n;
+                          double f = 440.0;
+                          if (type == SFX_BLIP) f = 660.0 + 220.0 * p;
+                          else if (type == SFX_BUMP) f = 140.0 - 55.0 * p;
+                          else if (type == SFX_WARP) f = 320.0 + 560.0 * p;
+                          else if (type == SFX_BUILD) f = (p < 0.33) ? 440.0 : (p < 0.66 ? 659.25 : 880.0);
+                          else if (type == SFX_HIT) f = 250.0 * Math.exp(-p * 4.0) + 75.0;
+                          else f = p < 0.25 ? 523.25 : (p < 0.5 ? 659.25 : (p < 0.75 ? 783.99 : 1046.5));
+                          phase += 2.0 * Math.PI * f / SR;
+                          double sq = (Math.sin(phase) > 0.0) ? 0.52 : -0.52;
+                          buf[i] = (short) (sq * Math.exp(-p * 2.8) * 21000.0);
+                      }
+                      bank[type] = buf;
+                  }
+              }
+          }
+          EOF
+
+          # === 2. SPRITEENGINE.JAVA (DEFAULTS + ASCII-PIXEL DECODER FROM AI JSON BLUEPRINTS) ===
+          cat << 'EOF' > app/src/main/java/com/gbamaker/forge/SpriteEngine.java
+          package com.gbamaker.forge;
+
+          import android.graphics.Bitmap;
+          import android.graphics.Color;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.util.HashMap;
+          import java.util.Iterator;
+
+          public class SpriteEngine {
+              // Standard tile char legend:
+              // '.'=Grass, ','=TallGrass, '='=Path, '~'=Water(S), 'T'=Tree(S), '#'=Wall(S),
+              // 'R'=Roof(S), '_'=Floor, '*'=Flower, 'D'=Door/Portal, 'S'=Sign(S), 'C'=Chest(S)
+              // '0','1','2','3' = Custom AI-generated tiles!
+              public final HashMap<Character, Bitmap> tileMap = new HashMap<Character, Bitmap>();
+              public final HashMap<Character, Boolean> tileSolid = new HashMap<Character, Boolean>();
+              public final HashMap<String, Bitmap> charMap = new HashMap<String, Bitmap>();
+
+              public String paletteMode = "gba"; // gba, dmg, night
+
+              private static final int[] DMG = {0xFF9BBC0F, 0xFF8BAC0F, 0xFF306230, 0xFF0F380F};
+
+              public SpriteEngine() {
+                  rebuildDefaults();
+              }
+
+              public void rebuildDefaults() {
+                  tileMap.clear();
+                  tileSolid.clear();
+                  charMap.clear();
+
+                  putTile('.', makeGrass(), false);
+                  putTile(',', makeTallGrass(), false);
+                  putTile('=', makePath(), false);
+                  putTile('~', makeWater(), true);
+                  putTile('T', makeTree(), true);
+                  putTile('#', makeWall(), true);
+                  putTile('R', makeRoof(), true);
+                  putTile('_', makeFloor(), false);
+                  putTile('*', makeFlower(), false);
+                  putTile('D', makeDoor(), false);
+                  putTile('S', makeSign(), true);
+                  putTile('C', makeChest(), true);
+
+                  putChar("hero", makeDefaultChar(0xFFE82838, 0xFF2868D8));
+                  putChar("npc1", makeDefaultChar(0xFFECEFF4, 0xFFF8FAFC));
+                  putChar("npc2", makeDefaultChar(0xFFFF78A8, 0xFFE84868));
+                  putChar("boss", makeDefaultChar(0xFF48C868, 0xFF282C34));
+              }
+
+              public void putTile(char ch, int[] px256, boolean solid) {
+                  tileMap.put(ch, toBitmap(px256));
+                  tileSolid.put(ch, solid);
+              }
+
+              public void putChar(String id, int[] px256) {
+                  charMap.put(id, toBitmap(px256));
+              }
+
+              public Bitmap getTile(char ch) {
+                  Bitmap b = tileMap.get(ch);
+                  return (b != null) ? b : tileMap.get('.');
+              }
+
+              public boolean isSolid(char ch) {
+                  Boolean s = tileSolid.get(ch);
+                  return s != null && s;
+              }
+
+              public Bitmap getChar(String id) {
+                  Bitmap b = charMap.get(id);
+                  return (b != null) ? b : charMap.get("hero");
+              }
+
+              // === PARSE AI ASCII-PIXEL SPRITE FROM JSON ===
+              // Format: { "colors": {"#": "#FF3344", "o": "#FFD84D"}, "rows": ["....", ...] (16 rows of 16 chars) }
+              public int[] parseJsonSprite(JSONObject obj) {
+                  int[] px = new int[256];
+                  HashMap<Character, Integer> pal = new HashMap<Character, Integer>();
+                  pal.put('.', Color.TRANSPARENT);
+                  pal.put(' ', Color.TRANSPARENT);
+                  try {
+                      JSONObject colors = obj.optJSONObject("colors");
+                      if (colors != null) {
+                          Iterator<String> keys = colors.keys();
+                          while (keys.hasNext()) {
+                              String k = keys.next();
+                              if (k.length() > 0) {
+                                  pal.put(k.charAt(0), Color.parseColor(colors.getString(k)));
+                              }
+                          }
+                      }
+                      JSONArray rows = obj.optJSONArray("rows");
+                      if (rows != null) {
+                          for (int y = 0; y < 16 && y < rows.length(); y++) {
+                              String line = rows.getString(y);
+                              for (int x = 0; x < 16 && x < line.length(); x++) {
+                                  Integer col = pal.get(line.charAt(x));
+                                  px[y * 16 + x] = (col != null) ? col : Color.TRANSPARENT;
+                              }
+                          }
+                      }
+                  } catch (Exception ignored) {}
+                  return px;
+              }
+
+              private Bitmap toBitmap(int[] src) {
+                  int[] dst = new int[256];
+                  for (int i = 0; i < 256; i++) {
+                      int c = src[i];
+                      if (Color.alpha(c) < 32) {
+                          dst[i] = Color.TRANSPARENT;
+                      } else if ("dmg".equals(paletteMode)) {
+                          int lum = (Color.red(c) * 30 + Color.green(c) * 59 + Color.blue(c) * 11) / 100;
+                          dst[i] = DMG[lum > 185 ? 0 : (lum > 125 ? 1 : (lum > 65 ? 2 : 3))];
+                      } else if ("night".equals(paletteMode)) {
+                          int r = (int) (Color.red(c) * 0.55f);
+                          int g = (int) (Color.green(c) * 0.62f);
+                          int b = Math.min(255, (int) (Color.blue(c) * 0.88f + 22));
+                          dst[i] = Color.rgb(r, g, b);
+                      } else {
+                          dst[i] = c;
+                      }
+                  }
+                  Bitmap b = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+                  b.setPixels(dst, 0, 16, 0, 0, 16, 16);
+                  return b;
+              }
+
+              private int[] makeGrass() {
+                  int[] p = new int[256];
+                  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++)
+                      p[y * 16 + x] = ((x == 4 && y == 5) || (x == 11 && y == 12)) ? 0xFF48A842 : 0xFF70D058;
+                  return p;
+              }
+              private int[] makeTallGrass() {
+                  int[] p = new int[256];
+                  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+                      boolean t = ((x % 4 == 1 || x % 4 == 2) && y >= 4 && y <= 14);
+                      p[y * 16 + x] = t ? (y < 8 ? 0xFF287830 : 0xFF389838) : 0xFF70D058;
+                  }
+                  return p;
+              }
+              private int[] makePath() {
+                  int[] p = new int[256];
+                  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++)
+                      p[y * 16 + x] = ((x + y * 3) % 11 == 0) ? 0xFFC8A068 : 0xFFE8C888;
+                  return p;
+              }
+              private int[] makeWater() {
+                  int[] p = new int[256];
+                  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++)
+                      p[y * 16 + x] = ((y == 4 || y == 11) && ((x + y) % 6 < 3)) ? 0xFF98E0FF : 0xFF3890E8;
+                  return p;
+              }
+              private int[] makeTree() {
+                  int[] p = new int[256];
+                  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+                      int dx = x - 8, dy = y - 6;
+                      if (x >= 6 && x <= 9 && y >= 11) p[y * 16 + x] = 0xFF784820;
+                      else if (dx * dx + dy * dy <= 38) p[y * 16 + x] = (dy < -1) ? 0xFF48B848 : 0xFF207830;
+                      else p[y * 16 + x] = 0xFF70D058;
+                  }
+                  return p;
+              }
+              private int[] makeWall() {
+                  int[] p = new int[256];
+                  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++)
+                      p[y * 16 + x] = ((y % 4 == 0) || ((x + (y / 4) * 4) % 8 == 0)) ? 0xFFD8D0C0 : 0xFF985848;
+                  return p;
+              }
+              private int[] makeRoof() {
+                  int[] p = new int[256];
+                  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++)
+                      p[y * 16 + x] = (y % 4 == 3) ? 0xFFA82828 : 0xFFE04840;
+                  return p;
+              }
+              private int[] makeFloor() {
+                  int[] p = new int[256];
+                  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++)
+                      p[y * 16 + x] = (y % 4 == 0) ? 0xFF9C6838 : 0xFFC89054;
+                  return p;
+              }
+              private int[] makeFlower() {
+                  int[] p = makeGrass();
+                  p[5 * 16 + 5] = 0xFFFFE838; p[5 * 16 + 4] = 0xFFFF5878; p[5 * 16 + 6] = 0xFFFF5878;
+                  p[4 * 16 + 5] = 0xFFFF5878; p[6 * 16 + 5] = 0xFFFF5878;
+                  p[10 * 16 + 11] = 0xFFFFE838; p[10 * 16 + 10] = 0xFF38E8FF; p[10 * 16 + 12] = 0xFF38E8FF;
+                  return p;
+              }
+              private int[] makeDoor() {
+                  int[] p = makeWall();
+                  for (int y = 2; y < 16; y++) for (int x = 3; x <= 12; x++) {
+                      if (x == 3 || x == 12 || y == 2) p[y * 16 + x] = 0xFF583818;
+                      else if (x == 10 && y == 9) p[y * 16 + x] = 0xFFFFD838;
+                      else p[y * 16 + x] = 0xFF221C36;
+                  }
+                  return p;
+              }
+              private int[] makeSign() {
+                  int[] p = makeGrass();
+                  for (int y = 3; y <= 9; y++) for (int x = 3; x <= 12; x++)
+                      p[y * 16 + x] = (x == 3 || x == 12 || y == 3 || y == 9) ? 0xFF583010 : 0xFFD8A058;
+                  for (int y = 10; y <= 14; y++) { p[y * 16 + 7] = 0xFF683818; p[y * 16 + 8] = 0xFF683818; }
+                  return p;
+              }
+              private int[] makeChest() {
+                  int[] p = makeGrass();
+                  for (int y = 5; y <= 13; y++) for (int x = 3; x <= 12; x++) {
+                      if (y == 8) p[y * 16 + x] = 0xFF282018;
+                      else if (x >= 7 && x <= 8 && y >= 7 && y <= 9) p[y * 16 + x] = 0xFFFFE040;
+                      else p[y * 16 + x] = 0xFFC87828;
+                  }
+                  return p;
+              }
+              private int[] makeDefaultChar(int hat, int shirt) {
+                  int[] p = new int[256];
+                  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+                      int col = Color.TRANSPARENT;
+                      if (y >= 1 && y <= 4 && x >= 4 && x <= 11) col = hat;
+                      else if (y >= 5 && y <= 8 && x >= 4 && x <= 11) {
+                          col = 0xFFF8C898;
+                          if (y == 6 && (x == 6 || x == 9)) col = 0xFF181820;
+                      } else if (y >= 9 && y <= 12 && x >= 3 && x <= 12) {
+                          col = (x == 3 || x == 12) ? 0xFFF8C898 : shirt;
+                      } else if (y >= 13 && ((x >= 5 && x <= 7) || (x >= 8 && x <= 10))) {
+                          col = (y == 15) ? 0xFF282830 : 0xFF384878;
+                      }
+                      p[y * 16 + x] = col;
+                  }
+                  return p;
+              }
+          }
+          EOF
+
+          # === 3. FORGEPROJECT.JAVA (JSON BLUEPRINT COMPILER + CHRONOLOGY FLAGS + PORTALS) ===
+          cat << 'EOF' > app/src/main/java/com/gbamaker/forge/ForgeProject.java
+          package com.gbamaker.forge;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.util.ArrayList;
+          import java.util.HashSet;
+          import java.util.Iterator;
+
+          public class ForgeProject {
+              public static class MapDef {
+                  public String id;
+                  public String name;
+                  public int w, h;
+                  public char[][] grid;
+              }
+
+              public static class PortalDef {
+                  public String fromMap;
+                  public int x, y;
+                  public String toMap;
+                  public int toX, toY;
+                  public String requireFlag = "";
+              }
+
+              public static class NpcDef {
+                  public String map;
+                  public int x, y;
+                  public String sprite = "npc1";
+                  public String name = "NPC";
+                  public String text = "...";
+                  public boolean battle = false;
+                  public String requireFlag = ""; // Chronology: appears only if this flag is set!
+                  public String setFlag = "";     // Chronology: sets this flag after talking/winning!
+              }
+
+              public String projectName = "MyGBAGame";
+              public String rawJson = "";
+              public String startMap = "town";
+              public int startX = 9, startY = 8;
+
+              public final ArrayList<MapDef> maps = new ArrayList<MapDef>();
+              public final ArrayList<PortalDef> portals = new ArrayList<PortalDef>();
+              public final ArrayList<NpcDef> npcs = new ArrayList<NpcDef>();
+              public final HashSet<String> activeFlags = new HashSet<String>();
+
+              // Runtime player state
+              public int curMapIdx = 0;
+              public int heroX = 9, heroY = 8, heroFacing = 0;
+              public int heroHp = 100;
+
+              public static String getDefaultBlueprintJson() {
+                  return "{\n" +
+                      "  \"project\": \"Almaty_GBA_RPG\",\n" +
+                      "  \"palette\": \"gba\",\n" +
+                      "  \"start\": {\"map\": \"town\", \"x\": 9, \"y\": 8},\n" +
+                      "  \"sprites\": {\n" +
+                      "    \"hero\": {\n" +
+                      "      \"colors\": {\"H\": \"#38E8FF\", \"S\": \"#F8C898\", \"E\": \"#111216\", \"J\": \"#1E293B\", \"B\": \"#A3E635\"},\n" +
+                      "      \"rows\": [\n" +
+                      "        \"....HHHHHHHH....\",\n" +
+                      "        \"...HHHHHHHHHH...\",\n" +
+                      "        \"...HHHHHHHHHH...\",\n" +
+                      "        \"....SSSSSSSS....\",\n" +
+                      "        \"....SEESSEES....\",\n" +
+                      "        \"....SSSSSSSS....\",\n" +
+                      "        \".....SSSSSS.....\",\n" +
+                      "        \"...JJJJBBJJJJ...\",\n" +
+                      "        \"..SJJJJBBJJJJS..\",\n" +
+                      "        \"..SJJJJBBJJJJS..\",\n" +
+                      "        \"...JJJJJJJJJJ...\",\n" +
+                      "        \"....JJJ..JJJ....\",\n" +
+                      "        \"....JJJ..JJJ....\",\n" +
+                      "        \"....BBB..BBB....\",\n" +
+                      "        \"....EEE..EEE....\",\n" +
+                      "        \"................\"\n" +
+                      "      ]\n" +
+                      "    }\n" +
+                      "  },\n" +
+                      "  \"maps\": [\n" +
+                      "    {\n" +
+                      "      \"id\": \"town\",\n" +
+                      "      \"name\": \"1. Город Старт\",\n" +
+                      "      \"grid\": [\n" +
+                      "        \"TTTTTTTTTDTTTTTTTTTT\",\n" +
+                      "        \"T........=.........T\",\n" +
+                      "        \"T.RRRRR..=..*..*...T\",\n" +
+                      "        \"T.RRRRR..=.........T\",\n" +
+                      "        \"T.#####..=....,,,..T\",\n" +
+                      "        \"T.##D##..=...,,,,,..T\",\n" +
+                      "        \"T...=...S=...,,,,,..T\",\n" +
+                      "        \"T...=========......T\",\n" +
+                      "        \"T........=.........T\",\n" +
+                      "        \"T.~~~~...=....*....T\",\n" +
+                      "        \"T.~~~~...=.........T\",\n" +
+                      "        \"T........C.........T\",\n" +
+                      "        \"TTTTTTTTTTTTTTTTTTTT\"\n" +
+                      "      ]\n" +
+                      "    },\n" +
+                      "    {\n" +
+                      "      \"id\": \"lab\",\n" +
+                      "      \"name\": \"2. Тайная Лаба\",\n" +
+                      "      \"grid\": [\n" +
+                      "        \"####################\",\n" +
+                      "        \"#__________________#\",\n" +
+                      "        \"#__C____________C__#\",\n" +
+                      "        \"#__________________#\",\n" +
+                      "        \"#_______====_______#\",\n" +
+                      "        \"#_______====_______#\",\n" +
+                      "        \"#__________________#\",\n" +
+                      "        \"#________=_________#\",\n" +
+                      "        \"#________=_________#\",\n" +
+                      "        \"#########D##########\"\n" +
+                      "      ]\n" +
+                      "    }\n" +
+                      "  ],\n" +
+                      "  \"portals\": [\n" +
+                      "    {\"from\": \"town\", \"x\": 4, \"y\": 5, \"to\": \"lab\", \"toX\": 9, \"toY\": 8},\n" +
+                      "    {\"from\": \"town\", \"x\": 9, \"y\": 0, \"to\": \"lab\", \"toX\": 9, \"toY\": 2},\n" +
+                      "    {\"from\": \"lab\", \"x\": 9, \"y\": 9, \"to\": \"town\", \"toX\": 4, \"toY\": 6}\n" +
+                      "  ],\n" +
+                      "  \"npcs\": [\n" +
+                      "    {\"map\": \"town\", \"x\": 7, \"y\": 6, \"sprite\": \"npc1\", \"name\": \"Мастер Кода\", \"text\": \"Скинь описание локации или перса ИИ, вставь JSON сюда — и мир соберётся сам!\", \"setFlag\": \"met_master\"},\n" +
+                      "    {\"map\": \"lab\", \"x\": 9, \"y\": 4, \"sprite\": \"boss\", \"name\": \"Кибер-Босс\", \"text\": \"Ты дошёл до Лабы! Проверим тебя в бою!\", \"battle\": true, \"requireFlag\": \"met_master\"}\n" +
+                      "  ]\n" +
+                      "}";
+              }
+
+              public String compileFromJson(String jsonStr, SpriteEngine engine) {
+                  try {
+                      // Strip markdown code fences if user copied ```json ... ```
+                      String clean = jsonStr.trim();
+                      if (clean.startsWith("```")) {
+                          int nl = clean.indexOf('\n');
+                          if (nl > 0) clean = clean.substring(nl + 1);
+                          if (clean.endsWith("```")) clean = clean.substring(0, clean.length() - 3);
+                          clean = clean.trim();
+                      }
+
+                      JSONObject root = new JSONObject(clean);
+                      this.rawJson = clean;
+                      this.projectName = root.optString("project", "MyGBAGame").replaceAll("[^a-zA-Z0-9_\\-]", "_");
+
+                      engine.paletteMode = root.optString("palette", "gba");
+                      engine.rebuildDefaults();
+
+                      // 1. Parse custom AI sprites (tiles & characters)
+                      JSONObject sprObj = root.optJSONObject("sprites");
+                      if (sprObj != null) {
+                          Iterator<String> keys = sprObj.keys();
+                          while (keys.hasNext()) {
+                              String k = keys.next();
+                              JSONObject sDef = sprObj.getJSONObject(k);
+                              int[] px = engine.parseJsonSprite(sDef);
+                              if (k.startsWith("tile_") && k.length() >= 6) {
+                                  char ch = k.charAt(5);
+                                  boolean solid = sDef.optBoolean("solid", false);
+                                  engine.putTile(ch, px, solid);
+                              } else {
+                                  engine.putChar(k, px);
+                              }
+                          }
+                      }
+
+                      // 2. Parse maps
+                      maps.clear();
+                      JSONArray mArr = root.getJSONArray("maps");
+                      for (int i = 0; i < mArr.length(); i++) {
+                          JSONObject mo = mArr.getJSONObject(i);
+                          MapDef md = new MapDef();
+                          md.id = mo.optString("id", "map_" + i);
+                          md.name = mo.optString("name", md.id);
+                          JSONArray gArr = mo.getJSONArray("grid");
+                          md.h = gArr.length();
+                          md.w = (md.h > 0) ? gArr.getString(0).length() : 16;
+                          md.grid = new char[md.h][md.w];
+                          for (int r = 0; r < md.h; r++) {
+                              String row = gArr.getString(r);
+                              for (int c = 0; c < md.w; c++) {
+                                  md.grid[r][c] = (c < row.length()) ? row.charAt(c) : '.';
+                              }
+                          }
+                          maps.add(md);
+                      }
+
+                      // 3. Parse portals
+                      portals.clear();
+                      JSONArray pArr = root.optJSONArray("portals");
+                      if (pArr != null) {
+                          for (int i = 0; i < pArr.length(); i++) {
+                              JSONObject po = pArr.getJSONObject(i);
+                              PortalDef pd = new PortalDef();
+                              pd.fromMap = po.optString("from", "");
+                              pd.x = po.optInt("x", 0);
+                              pd.y = po.optInt("y", 0);
+                              pd.toMap = po.optString("to", "");
+                              pd.toX = po.optInt("toX", 1);
+                              pd.toY = po.optInt("toY", 1);
+                              pd.requireFlag = po.optString("requireFlag", "");
+                              portals.add(pd);
+                          }
+                      }
+
+                      // 4. Parse NPCs & chronology scripts
+                      npcs.clear();
+                      JSONArray nArr = root.optJSONArray("npcs");
+                      if (nArr != null) {
+                          for (int i = 0; i < nArr.length(); i++) {
+                              JSONObject no = nArr.getJSONObject(i);
+                              NpcDef nd = new NpcDef();
+                              nd.map = no.optString("map", maps.isEmpty() ? "" : maps.get(0).id);
+                              nd.x = no.optInt("x", 2);
+                              nd.y = no.optInt("y", 2);
+                              nd.sprite = no.optString("sprite", "npc1");
+                              nd.name = no.optString("name", "NPC");
+                              nd.text = no.optString("text", "Привет!");
+                              nd.battle = no.optBoolean("battle", false);
+                              nd.requireFlag = no.optString("requireFlag", "");
+                              nd.setFlag = no.optString("setFlag", "");
+                              npcs.add(nd);
+                          }
+                      }
+
+                      // 5. Start position
+                      JSONObject st = root.optJSONObject("start");
+                      startMap = (st != null) ? st.optString("map", maps.get(0).id) : maps.get(0).id;
+                      startX = (st != null) ? st.optInt("x", 2) : 2;
+                      startY = (st != null) ? st.optInt("y", 2) : 2;
+
+                      resetPlayState();
+                      return null; // null = success!
+                  } catch (Exception e) {
+                      return "Ошибка JSON: " + e.getMessage();
+                  }
+              }
+
+              public void resetPlayState() {
+                  activeFlags.clear();
+                  curMapIdx = findMapIndex(startMap);
+                  heroX = startX;
+                  heroY = startY;
+                  heroFacing = 0;
+                  heroHp = 100;
+              }
+
+              public MapDef getCurrentMap() {
+                  if (maps.isEmpty()) return null;
+                  if (curMapIdx < 0 || curMapIdx >= maps.size()) curMapIdx = 0;
+                  return maps.get(curMapIdx);
+              }
+
+              public int findMapIndex(String id) {
+                  for (int i = 0; i < maps.size(); i++) {
+                      if (maps.get(i).id.equals(id)) return i;
+                  }
+                  return 0;
+              }
+
+              public boolean isNpcVisible(NpcDef n) {
+                  if (n.requireFlag == null || n.requireFlag.length() == 0) return true;
+                  return activeFlags.contains(n.requireFlag);
+              }
+
+              public NpcDef getVisibleNpcAt(String mapId, int x, int y) {
+                  for (NpcDef n : npcs) {
+                      if (n.map.equals(mapId) && n.x == x && n.y == y && isNpcVisible(n)) return n;
+                  }
+                  return null;
+              }
+
+              public PortalDef getPortalAt(String mapId, int x, int y) {
+                  for (PortalDef p : portals) {
+                      if (p.fromMap.equals(mapId) && p.x == x && p.y == y) {
+                          if (p.requireFlag.length() == 0 || activeFlags.contains(p.requireFlag)) return p;
+                      }
+                  }
+                  return null;
+              }
+          }
+          EOF
+
+          # === 4. PROJECTEXPORTER.JAVA (BIRTHS READY GAME FILES INTO A FOLDER ON DEVICE!) ===
+          cat << 'EOF' > app/src/main/java/com/gbamaker/forge/ProjectExporter.java
+          package com.gbamaker.forge;
+
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+
+          public class ProjectExporter {
+
+              public static String exportProjectToFolder(Context ctx, ForgeProject proj) {
+                  String folderName = "GBAMakerProjects/" + proj.projectName;
+                  String jsonFile = "project.json";
+                  String htmlFile = "play_" + proj.projectName + ".html";
+                  String htmlContent = buildStandaloneHtmlGame(proj.rawJson, proj.projectName);
+
+                  StringBuilder report = new StringBuilder();
+
+                  // 1. Save to Public Downloads/GBAMakerProjects/<Project>/ (Android 10+ MediaStore, Android 4.2-9 File)
+                  boolean savedPublic = false;
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      try {
+                          saveViaMediaStore(ctx, folderName, jsonFile, "application/json", proj.rawJson);
+                          saveViaMediaStore(ctx, folderName, htmlFile, "text/html", htmlContent);
+                          savedPublic = true;
+                          report.append("✔ Папка Downloads/").append(folderName).append("/\n");
+                          report.append("   • ").append(jsonFile).append(" (данные мира)\n");
+                          report.append("   • ").append(htmlFile).append(" (готовая игра!)\n");
+                      } catch (Exception ignored) {}
+                  } else {
+                      try {
+                          File dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                          File dir = new File(dl, folderName);
+                          if (dir.exists() || dir.mkdirs()) {
+                              writeFile(new File(dir, jsonFile), proj.rawJson);
+                              writeFile(new File(dir, htmlFile), htmlContent);
+                              savedPublic = true;
+                              report.append("✔ ").append(dir.getAbsolutePath()).append("\n");
+                              report.append("   • ").append(jsonFile).append("\n");
+                              report.append("   • ").append(htmlFile).append("\n");
+                          }
+                      } catch (Exception ignored) {}
+                  }
+
+                  // 2. Always also save a guaranteed backup in App External Folder
+                  try {
+                      File ext = ctx.getExternalFilesDir("Projects");
+                      if (ext != null) {
+                          File dir = new File(ext, proj.projectName);
+                          if (!dir.exists()) dir.mkdirs();
+                          writeFile(new File(dir, jsonFile), proj.rawJson);
+                          writeFile(new File(dir, htmlFile), htmlContent);
+                          if (!savedPublic) {
+                              report.append("✔ ").append(dir.getAbsolutePath()).append("\n");
+                              report.append("   • ").append(jsonFile).append("\n");
+                              report.append("   • ").append(htmlFile).append("\n");
+                          }
+                      }
+                  } catch (Exception e) {
+                      if (!savedPublic) return "Ошибка сохранения: " + e.getMessage();
+                  }
+
+                  return report.toString();
+              }
+
+              private static void saveViaMediaStore(Context ctx, String relSubDir, String fileName, String mime, String text) throws Exception {
+                  ContentResolver cr = ctx.getContentResolver();
+                  ContentValues cv = new ContentValues();
+                  cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                  cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+                  cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + relSubDir);
+                  Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                  if (uri != null) {
+                      OutputStream os = cr.openOutputStream(uri);
+                      if (os != null) {
+                          os.write(text.getBytes(StandardCharsets.UTF_8));
+                          os.close();
+                      }
+                  }
+              }
+
+              private static void writeFile(File f, String text) throws Exception {
+                  FileOutputStream fos = new FileOutputStream(f);
+                  fos.write(text.getBytes(StandardCharsets.UTF_8));
+                  fos.close();
+              }
+
+              // Generates a complete standalone playable HTML5 GBA game from the JSON blueprint!
+              private static String buildStandaloneHtmlGame(String rawJson, String title) {
+                  return "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1,user-scalable=no'>"
+                      + "<title>" + title + "</title>"
+                      + "<style>body{margin:0;background:#12151f;color:#fff;font-family:monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;overflow:hidden}"
+                      + "canvas{image-rendering:pixelated;border:3px solid #38e8ff;background:#1a202c;max-width:96vw;max-height:68vh}"
+                      + "#dlg{display:none;position:fixed;bottom:14vh;width:86vw;max-width:520px;background:#f8fafc;color:#0f172a;border:3px solid #1e293b;border-radius:8px;padding:10px;font-weight:bold}"
+                      + ".bar{display:flex;gap:12px;margin-top:10px}.btn{background:#252a38;color:#a3e635;border:2px solid #474e5a;border-radius:10px;padding:12px 18px;font-size:18px;font-weight:bold;user-select:none}</style></head><body>"
+                      + "<div id='hud' style='margin-bottom:6px;color:#a3e635;font-weight:bold'>" + title + "</div>"
+                      + "<canvas id='c' width='320' height='240'></canvas>"
+                      + "<div id='dlg'></div>"
+                      + "<div class='bar'><button class='btn' onclick='mv(-1,0)'>◀</button><button class='btn' onclick='mv(0,-1)'>▲</button><button class='btn' onclick='mv(0,1)'>▼</button><button class='btn' onclick='mv(1,0)'>▶</button><button class='btn' style='color:#ff5c77' onclick='act()'>A</button></div>"
+                      + "<script>const P=" + rawJson + ";const cv=document.getElementById('c'),x=cv.getContext('2d'),dlg=document.getElementById('dlg');"
+                      + "const TC={'.':'#70d058',',':'#287830','=':'#e8c888','~':'#3890e8','T':'#207830','#':'#985848','R':'#e04840','_':'#c89054','*':'#ff5878','D':'#221c36','S':'#d8a058','C':'#c87828'};"
+                      + "const SOL=new Set(['~','T','#','R','S','C']);let mIdx=0,hx=(P.start&&P.start.x)||2,hy=(P.start&&P.start.y)||2,fx=0,fy=1,flags=new Set();"
+                      + "if(P.start&&P.start.map){const i=P.maps.findIndex(m=>m.id===P.start.map);if(i>=0)mIdx=i;}"
+                      + "function draw(){const m=P.maps[mIdx],h=m.grid.length,w=m.grid[0].length,ts=16;cv.width=w*ts;cv.height=h*ts;"
+                      + "for(let r=0;r<h;r++)for(let c=0;c<w;c++){x.fillStyle=TC[m.grid[r][c]]||'#58b8e8';x.fillRect(c*ts,r*ts,ts,ts);}"
+                      + "(P.npcs||[]).forEach(n=>{if(n.map===m.id&&(!n.requireFlag||flags.has(n.requireFlag))){x.fillStyle='#facc15';x.fillRect(n.x*ts+2,n.y*ts+2,ts-4,ts-4);}});"
+                      + "x.fillStyle='#38e8ff';x.fillRect(hx*ts+2,hy*ts+2,ts-4,ts-4);document.getElementById('hud').textContent=m.name;}"
+                      + "function mv(dx,dy){if(dlg.style.display==='block')return;fx=dx;fy=dy;const m=P.maps[mIdx],nx=hx+dx,ny=hy+dy;"
+                      + "if(ny<0||ny>=m.grid.length||nx<0||nx>=m.grid[0].length)return;if(SOL.has(m.grid[ny][nx]))return;"
+                      + "if((P.npcs||[]).some(n=>n.map===m.id&&n.x===nx&&n.y===ny&&(!n.requireFlag||flags.has(n.requireFlag))))return;"
+                      + "hx=nx;hy=ny;const pt=(P.portals||[]).find(p=>p.from===m.id&&p.x===hx&&p.y===hy);if(pt){const ni=P.maps.findIndex(mm=>mm.id===pt.to);if(ni>=0){mIdx=ni;hx=pt.toX;hy=pt.toY;}}draw();}"
+                      + "function act(){if(dlg.style.display==='block'){dlg.style.display='none';return;}const m=P.maps[mIdx];"
+                      + "const n=(P.npcs||[]).find(nn=>nn.map===m.id&&nn.x===hx+fx&&nn.y===hy+fy&&(!nn.requireFlag||flags.has(nn.requireFlag)));"
+                      + "if(n){if(n.setFlag)flags.add(n.setFlag);dlg.textContent=n.name+': '+n.text;dlg.style.display='block';draw();}}"
+                      + "window.addEventListener('keydown',e=>{if(e.key==='ArrowLeft')mv(-1,0);if(e.key==='ArrowRight')mv(1,0);if(e.key==='ArrowUp')mv(0,-1);if(e.key==='ArrowDown')mv(0,1);if(e.key==='Enter'||e.key===' ')act();});draw();</script></body></html>";
+              }
+          }
+          EOF
+
+          # === 5. FORGEVIEW.JAVA (LIVE 2D GBA RENDERER & PLAYTEST ENGINE) ===
+          cat << 'EOF' > app/src/main/java/com/gbamaker/forge/ForgeView.java
+          package com.gbamaker.forge;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.Rect;
+          import android.graphics.RectF;
+          import android.os.SystemClock;
+          import android.view.View;
+
+          public class ForgeView extends View {
+
+              public interface PlayListener {
+                  void onDialogue(String speaker, String text, boolean battle, ForgeProject.NpcDef npc);
+                  void onMapChanged(String mapName);
+              }
+
+              private final SpriteEngine sprites;
+              private final ForgeProject project;
+              private PlayListener listener;
+
+              private float drawX, drawY;
+              private long lastStepMs = 0L;
+              private int stepParity = 0;
+
+              private final Paint bmpPaint = new Paint();
+              private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Rect srcR = new Rect(0, 0, 16, 16);
+              private final RectF dstR = new RectF();
+
+              public ForgeView(Context ctx, SpriteEngine sprites, ForgeProject project) {
+                  super(ctx);
+                  this.sprites = sprites;
+                  this.project = project;
+                  bmpPaint.setFilterBitmap(false);
+                  bmpPaint.setAntiAlias(false);
+                  borderPaint.setStyle(Paint.Style.STROKE);
+                  borderPaint.setStrokeWidth(3f);
+                  borderPaint.setColor(0xFF38E8FF);
+                  syncPos();
+              }
+
+              public void setPlayListener(PlayListener l) { this.listener = l; }
+
+              public void syncPos() {
+                  drawX = project.heroX;
+                  drawY = project.heroY;
+                  invalidate();
+              }
+
+              public void move(int dx, int dy) {
+                  ForgeProject.MapDef m = project.getCurrentMap();
+                  if (m == null) return;
+                  long now = SystemClock.uptimeMillis();
+                  if (now - lastStepMs < 125L) return;
+                  lastStepMs = now;
+
+                  if (dy > 0) project.heroFacing = 0;
+                  else if (dy < 0) project.heroFacing = 1;
+                  else if (dx < 0) project.heroFacing = 2;
+                  else if (dx > 0) project.heroFacing = 3;
+
+                  int nx = project.heroX + dx;
+                  int ny = project.heroY + dy;
+                  if (nx < 0 || nx >= m.w || ny < 0 || ny >= m.h) {
+                      SoundFX.play(SoundFX.SFX_BUMP);
+                      return;
+                  }
+
+                  char tile = m.grid[ny][nx];
+                  if (sprites.isSolid(tile) || project.getVisibleNpcAt(m.id, nx, ny) != null) {
+                      SoundFX.play(SoundFX.SFX_BUMP);
+                      invalidate();
+                      return;
+                  }
+
+                  project.heroX = nx;
+                  project.heroY = ny;
+                  stepParity ^= 1;
+
+                  // Check portal transition!
+                  ForgeProject.PortalDef pt = project.getPortalAt(m.id, nx, ny);
+                  if (pt != null) {
+                      SoundFX.play(SoundFX.SFX_WARP);
+                      project.curMapIdx = project.findMapIndex(pt.toMap);
+                      project.heroX = pt.toX;
+                      project.heroY = pt.toY;
+                      syncPos();
+                      ForgeProject.MapDef nm = project.getCurrentMap();
+                      if (listener != null && nm != null) listener.onMapChanged(nm.name);
+                      return;
+                  }
+                  invalidate();
+              }
+
+              public void interact() {
+                  ForgeProject.MapDef m = project.getCurrentMap();
+                  if (m == null) return;
+                  int fx = project.heroX + (project.heroFacing == 3 ? 1 : (project.heroFacing == 2 ? -1 : 0));
+                  int fy = project.heroY + (project.heroFacing == 0 ? 1 : (project.heroFacing == 1 ? -1 : 0));
+                  if (fx < 0 || fx >= m.w || fy < 0 || fy >= m.h) return;
+
+                  ForgeProject.NpcDef npc = project.getVisibleNpcAt(m.id, fx, fy);
+                  if (npc != null) {
+                      SoundFX.play(SoundFX.SFX_BLIP);
+                      if (npc.setFlag != null && npc.setFlag.length() > 0) {
+                          project.activeFlags.add(npc.setFlag);
+                      }
+                      if (listener != null) listener.onDialogue(npc.name, npc.text, npc.battle, npc);
+                      invalidate();
+                      return;
+                  }
+
+                  char t = m.grid[fy][fx];
+                  if (t == 'S') {
+                      SoundFX.play(SoundFX.SFX_BLIP);
+                      if (listener != null) listener.onDialogue("ТАБЛИЧКА", m.name + " (" + project.projectName + ")", false, null);
+                  } else if (t == 'C') {
+                      SoundFX.play(SoundFX.SFX_WIN);
+                      project.heroHp = 100;
+                      if (listener != null) listener.onDialogue("СУНДУК", "Найдено зелье! HP = 100.", false, null);
+                  }
+              }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  super.onDraw(c);
+                  ForgeProject.MapDef m = project.getCurrentMap();
+                  if (m == null) return;
+
+                  float w = getWidth(), h = getHeight();
+                  if (w <= 0 || h <= 0) return;
+
+                  c.drawColor(0xFF10141F);
+
+                  drawX += (project.heroX - drawX) * 0.45f;
+                  drawY += (project.heroY - drawY) * 0.45f;
+
+                  float tilePx = Math.min(w / m.w, h / m.h);
+                  float mw = tilePx * m.w;
+                  float mh = tilePx * m.h;
+                  float ml = (w - mw) * 0.5f;
+                  float mt = (h - mh) * 0.5f;
+
+                  for (int r = 0; r < m.h; r++) {
+                      for (int col = 0; col < m.w; col++) {
+                          dstR.set(ml + col * tilePx, mt + r * tilePx,
+                                   ml + (col + 1) * tilePx, mt + (r + 1) * tilePx);
+                          c.drawBitmap(sprites.getTile(m.grid[r][col]), srcR, dstR, bmpPaint);
+                      }
+                  }
+
+                  for (ForgeProject.NpcDef n : project.npcs) {
+                      if (!n.map.equals(m.id) || !project.isNpcVisible(n)) continue;
+                      dstR.set(ml + n.x * tilePx, mt + n.y * tilePx,
+                               ml + (n.x + 1) * tilePx, mt + (n.y + 1) * tilePx);
+                      c.drawBitmap(sprites.getChar(n.sprite), srcR, dstR, bmpPaint);
+                  }
+
+                  float bob = (Math.abs(project.heroX - drawX) > 0.05f || Math.abs(project.heroY - drawY) > 0.05f)
+                          ? (stepParity == 0 ? -tilePx * 0.08f : 0f) : 0f;
+                  dstR.set(ml + drawX * tilePx, mt + drawY * tilePx + bob,
+                           ml + (drawX + 1f) * tilePx, mt + (drawY + 1f) * tilePx + bob);
+                  c.drawBitmap(sprites.getChar("hero"), srcR, dstR, bmpPaint);
+
+                  c.drawRect(ml, mt, ml + mw, mt + mh, borderPaint);
+
+                  if (Math.abs(project.heroX - drawX) > 0.02f || Math.abs(project.heroY - drawY) > 0.02f) {
+                      postInvalidateDelayed(16);
+                  }
+              }
+          }
+          EOF
+
+          # === 6. MAINACTIVITY.JAVA (AI CODE IMPORTER + LIVE GBA PLAYTEST + FOLDER EXPORTER) ===
+          cat << 'EOF' > app/src/main/java/com/gbamaker/forge/MainActivity.java
+          package com.gbamaker.forge;
+
+          import android.app.Activity;
+          import android.app.Dialog;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.Window;
+          import android.view.WindowManager;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+
+              private static final int COL_BG = 0xFF111622;
+              private static final int COL_BAR = 0xFF1C2336;
+              private static final int COL_STROKE = 0xFF334155;
+              private static final int COL_CYAN = 0xFF38E8FF;
+              private static final int COL_LIME = 0xFFA3E635;
+              private static final int COL_YELLOW = 0xFFFACC15;
+              private static final int COL_PINK = 0xFFFF5C77;
+              private static final int COL_DARK = 0xFF0E131D;
+
+              private SpriteEngine sprites;
+              private ForgeProject project;
+              private ForgeView forgeView;
+
+              private TextView mapTitleTv;
+              private LinearLayout dialogueBox;
+              private TextView dlgSpeakerTv, dlgBodyTv;
+              private boolean pendingBattle = false;
+              private ForgeProject.NpcDef pendingNpc = null;
+
+              private final Handler ui = new Handler(Looper.getMainLooper());
+              private Runnable repeatTask;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  SoundFX.init();
+
+                  sprites = new SpriteEngine();
+                  project = new ForgeProject();
+                  project.compileFromJson(ForgeProject.getDefaultBlueprintJson(), sprites);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(COL_BG);
+                  root.setPadding(dp(8), dp(6), dp(8), dp(6));
+
+                  // === 1. TOP FORGE TOOLBAR ===
+                  LinearLayout topBar = new LinearLayout(this);
+                  topBar.setOrientation(LinearLayout.HORIZONTAL);
+                  topBar.setGravity(Gravity.CENTER_VERTICAL);
+                  topBar.setBackgroundDrawable(box(COL_BAR, COL_STROKE, 10));
+                  topBar.setPadding(dp(8), dp(4), dp(8), dp(4));
+
+                  TextView importBtn = makeBtn("📥 ВСТАВИТЬ КОД ИИ", COL_LIME, COL_DARK, 11);
+                  importBtn.setPadding(dp(10), 0, dp(10), 0);
+                  importBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { showCodeImportDialog(); }
+                  });
+                  topBar.addView(importBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+
+                  TextView exportBtn = makeBtn("💾 РОДИТЬ ФАЙЛЫ", COL_YELLOW, COL_DARK, 11);
+                  exportBtn.setPadding(dp(10), 0, dp(10), 0);
+                  exportBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { exportCurrentProject(); }
+                  });
+                  LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+                  mLp.leftMargin = dp(6);
+                  topBar.addView(exportBtn, mLp);
+
+                  TextView nextMapBtn = makeBtn("🗺 ЛОКАЦИЯ", COL_CYAN, COL_DARK, 11);
+                  nextMapBtn.setPadding(dp(10), 0, dp(10), 0);
+                  nextMapBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          if (project.maps.size() > 1) {
+                              project.curMapIdx = (project.curMapIdx + 1) % project.maps.size();
+                              ForgeProject.MapDef m = project.getCurrentMap();
+                              project.heroX = Math.min(project.heroX, m.w - 2);
+                              project.heroY = Math.min(project.heroY, m.h - 2);
+                              forgeView.syncPos();
+                              updateMapTitle();
+                          }
+                      }
+                  });
+                  topBar.addView(nextMapBtn, mLp);
+
+                  TextView resetBtn = makeBtn("↻", COL_BAR, Color.WHITE, 14);
+                  resetBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          project.resetPlayState();
+                          forgeView.syncPos();
+                          updateMapTitle();
+                          Toast.makeText(MainActivity.this, "Сюжет и позиция сброшены", Toast.LENGTH_SHORT).show();
+                      }
+                  });
+                  LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(dp(36), dp(34));
+                  rLp.leftMargin = dp(6);
+                  topBar.addView(resetBtn, rLp);
+
+                  mapTitleTv = new TextView(this);
+                  mapTitleTv.setTextColor(Color.WHITE);
+                  mapTitleTv.setTextSize(11);
+                  mapTitleTv.setSingleLine(true);
+                  mapTitleTv.setTypeface(null, Typeface.BOLD);
+                  mapTitleTv.setGravity(Gravity.RIGHT);
+                  topBar.addView(mapTitleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  updateMapTitle();
+
+                  root.addView(topBar, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  // === 2. LIVE GBA GAME SCREEN + D-PAD / A-B OVERLAY ===
+                  FrameLayout center = new FrameLayout(this);
+
+                  forgeView = new ForgeView(this, sprites, project);
+                  forgeView.setPlayListener(new ForgeView.PlayListener() {
+                      @Override
+                      public void onDialogue(String speaker, String text, boolean battle, ForgeProject.NpcDef npc) {
+                          pendingBattle = battle;
+                          pendingNpc = npc;
+                          dlgSpeakerTv.setText(speaker);
+                          dlgBodyTv.setText(text);
+                          dialogueBox.setVisibility(View.VISIBLE);
+                      }
+
+                      @Override
+                      public void onMapChanged(String mapName) {
+                          updateMapTitle();
+                      }
+                  });
+                  center.addView(forgeView, new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  center.addView(buildControls(), new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  dialogueBox = buildDialogueBox();
+                  dialogueBox.setVisibility(View.GONE);
+                  FrameLayout.LayoutParams dLp = new FrameLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  dLp.gravity = Gravity.BOTTOM;
+                  dLp.leftMargin = dp(80);
+                  dLp.rightMargin = dp(80);
+                  dLp.bottomMargin = dp(10);
+                  center.addView(dialogueBox, dLp);
+
+                  LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+                  cLp.topMargin = dp(6);
+                  root.addView(center, cLp);
+
+                  setContentView(root);
+              }
+
+              private void updateMapTitle() {
+                  ForgeProject.MapDef m = project.getCurrentMap();
+                  if (m != null) {
+                      mapTitleTv.setText(project.projectName + "  •  " + m.name);
+                  }
+              }
+
+              // === AI JSON BLUEPRINT IMPORTER DIALOG ===
+              private void showCodeImportDialog() {
+                  final Dialog dlg = makeDialog();
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setBackgroundDrawable(box(0xF6141A29, COL_LIME, 12));
+                  card.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+                  TextView title = new TextView(this);
+                  title.setText("📥 ВСТАВЬ JSON-КОД ОТ ИИ (СРЕДА / ПЕРСЫ / СКРИПТЫ)");
+                  title.setTextColor(COL_LIME);
+                  title.setTextSize(13);
+                  title.setTypeface(null, Typeface.BOLD);
+                  card.addView(title);
+
+                  final EditText codeIn = new EditText(this);
+                  codeIn.setText(project.rawJson);
+                  codeIn.setTextColor(0xFFE2E8F0);
+                  codeIn.setTextSize(10);
+                  codeIn.setTypeface(Typeface.MONOSPACE);
+                  codeIn.setGravity(Gravity.TOP | Gravity.LEFT);
+                  codeIn.setBackgroundDrawable(box(0xFF0B0F19, COL_STROKE, 6));
+                  codeIn.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+                  ScrollView sc = new ScrollView(this);
+                  sc.addView(codeIn, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150));
+                  scLp.topMargin = dp(6);
+                  scLp.bottomMargin = dp(8);
+                  card.addView(sc, scLp);
+
+                  LinearLayout btnRow = new LinearLayout(this);
+                  btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+                  TextView pasteBtn = makeBtn("📋 ИЗ БУФЕРА", COL_CYAN, COL_DARK, 12);
+                  pasteBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                          if (cm != null && cm.hasPrimaryClip()) {
+                              ClipData cd = cm.getPrimaryClip();
+                              if (cd != null && cd.getItemCount() > 0 && cd.getItemAt(0).getText() != null) {
+                                  codeIn.setText(cd.getItemAt(0).getText().toString());
+                                  Toast.makeText(MainActivity.this, "Код вставлен из буфера!", Toast.LENGTH_SHORT).show();
+                              }
+                          }
+                      }
+                  });
+                  LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, dp(40), 1f);
+                  b1.rightMargin = dp(6);
+                  btnRow.addView(pasteBtn, b1);
+
+                  TextView buildBtn = makeBtn("⚡ СОБРАТЬ СРЕДУ", COL_LIME, COL_DARK, 12);
+                  buildBtn.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          String err = project.compileFromJson(codeIn.getText().toString(), sprites);
+                          if (err == null) {
+                              SoundFX.play(SoundFX.SFX_BUILD);
+                              dialogueBox.setVisibility(View.GONE);
+                              forgeView.syncPos();
+                              updateMapTitle();
+                              dlg.dismiss();
+                              Toast.makeText(MainActivity.this, "Среда '" + project.projectName + "' собрана!", Toast.LENGTH_SHORT).show();
+                          } else {
+                              Toast.makeText(MainActivity.this, err, Toast.LENGTH_LONG).show();
+                          }
+                      }
+                  });
+                  btnRow.addView(buildBtn, new LinearLayout.LayoutParams(0, dp(40), 1.3f));
+                  card.addView(btnRow);
+
+                  showCentered(dlg, card, 0.86f);
+              }
+
+              // === EXPORT COMPILED GAME FILES INTO DEVICE FOLDER ===
+              private void exportCurrentProject() {
+                  String result = ProjectExporter.exportProjectToFolder(this, project);
+                  SoundFX.play(SoundFX.SFX_WIN);
+
+                  final Dialog dlg = makeDialog();
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setBackgroundDrawable(box(0xF6141A29, COL_YELLOW, 12));
+                  card.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+                  TextView t = new TextView(this);
+                  t.setText("💾 ФАЙЛЫ ИГРЫ СОЗДАНЫ В ПАПКЕ!");
+                  t.setTextColor(COL_YELLOW);
+                  t.setTextSize(14);
+                  t.setTypeface(null, Typeface.BOLD);
+                  card.addView(t);
+
+                  TextView body = new TextView(this);
+                  body.setText(result + "\nОткрой play_" + project.projectName + ".html в любом браузере — это уже готовая игра, а project.json хранит все локации и скрипты!");
+                  body.setTextColor(Color.WHITE);
+                  body.setTextSize(11);
+                  body.setPadding(0, dp(8), 0, dp(10));
+                  card.addView(body);
+
+                  TextView ok = makeBtn("ОТЛИЧНО", COL_LIME, COL_DARK, 12);
+                  ok.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { dlg.dismiss(); }
+                  });
+                  card.addView(ok, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+                  showCentered(dlg, card, 0.76f);
+              }
+
+              private LinearLayout buildControls() {
+                  LinearLayout wrap = new LinearLayout(this);
+                  wrap.setOrientation(LinearLayout.HORIZONTAL);
+                  wrap.setGravity(Gravity.BOTTOM);
+                  wrap.setPadding(dp(12), 0, dp(12), dp(12));
+
+                  LinearLayout dpad = new LinearLayout(this);
+                  dpad.setOrientation(LinearLayout.VERTICAL);
+
+                  LinearLayout r1 = new LinearLayout(this);
+                  r1.addView(new View(this), new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  TextView bUp = makeDpad("▲"); bindDir(bUp, 0, -1);
+                  r1.addView(bUp, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  dpad.addView(r1);
+
+                  LinearLayout r2 = new LinearLayout(this);
+                  TextView bL = makeDpad("◀"); bindDir(bL, -1, 0);
+                  r2.addView(bL, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  View mid = new View(this); mid.setBackgroundColor(0xAA1E2534);
+                  r2.addView(mid, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  TextView bR = makeDpad("▶"); bindDir(bR, 1, 0);
+                  r2.addView(bR, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  dpad.addView(r2);
+
+                  LinearLayout r3 = new LinearLayout(this);
+                  r3.addView(new View(this), new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  TextView bD = makeDpad("▼"); bindDir(bD, 0, 1);
+                  r3.addView(bD, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  dpad.addView(r3);
+
+                  wrap.addView(dpad);
+                  wrap.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+                  LinearLayout ab = new LinearLayout(this);
+                  ab.setOrientation(LinearLayout.HORIZONTAL);
+                  ab.setGravity(Gravity.CENTER_VERTICAL);
+
+                  TextView btnB = makeRoundBtn("B", 0xFF475569);
+                  btnB.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          dialogueBox.setVisibility(View.GONE);
+                          pendingBattle = false;
+                      }
+                  });
+                  LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(52), dp(52));
+                  bLp.rightMargin = dp(12);
+                  bLp.topMargin = dp(16);
+                  ab.addView(btnB, bLp);
+
+                  TextView btnA = makeRoundBtn("A", COL_PINK);
+                  btnA.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          if (dialogueBox.getVisibility() == View.VISIBLE) {
+                              dialogueBox.setVisibility(View.GONE);
+                              if (pendingBattle) {
+                                  pendingBattle = false;
+                                  showBattleDialog(pendingNpc);
+                              }
+                          } else {
+                              forgeView.interact();
+                          }
+                      }
+                  });
+                  ab.addView(btnA, new LinearLayout.LayoutParams(dp(58), dp(58)));
+                  wrap.addView(ab);
+                  return wrap;
+              }
+
+              private void bindDir(View btn, final int dx, final int dy) {
+                  btn.setOnTouchListener(new View.OnTouchListener() {
+                      @Override public boolean onTouch(View v, MotionEvent ev) {
+                          if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                              v.setAlpha(0.6f);
+                              if (repeatTask != null) ui.removeCallbacks(repeatTask);
+                              repeatTask = new Runnable() {
+                                  @Override public void run() {
+                                      forgeView.move(dx, dy);
+                                      ui.postDelayed(this, 140L);
+                                  }
+                              };
+                              repeatTask.run();
+                              return true;
+                          } else if (ev.getAction() == MotionEvent.ACTION_UP || ev.getAction() == MotionEvent.ACTION_CANCEL) {
+                              v.setAlpha(1.0f);
+                              if (repeatTask != null) ui.removeCallbacks(repeatTask);
+                              return true;
+                          }
+                          return true;
+                      }
+                  });
+              }
+
+              private LinearLayout buildDialogueBox() {
+                  LinearLayout b = new LinearLayout(this);
+                  b.setOrientation(LinearLayout.VERTICAL);
+                  b.setBackgroundDrawable(box(0xF5F8FAFC, 0xFF1E293B, 8));
+                  b.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+                  dlgSpeakerTv = new TextView(this);
+                  dlgSpeakerTv.setTextColor(COL_PINK);
+                  dlgSpeakerTv.setTextSize(12);
+                  dlgSpeakerTv.setTypeface(null, Typeface.BOLD);
+                  b.addView(dlgSpeakerTv);
+
+                  dlgBodyTv = new TextView(this);
+                  dlgBodyTv.setTextColor(0xFF0F172A);
+                  dlgBodyTv.setTextSize(12);
+                  dlgBodyTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                  b.addView(dlgBodyTv);
+
+                  TextView h = new TextView(this);
+                  h.setText("▼ Нажми A");
+                  h.setTextColor(0xFF64748B);
+                  h.setTextSize(10);
+                  h.setGravity(Gravity.RIGHT);
+                  b.addView(h);
+                  return b;
+              }
+
+              private void showBattleDialog(final ForgeProject.NpcDef enemy) {
+                  final Dialog dlg = makeDialog();
+                  final int[] eHp = {60};
+                  final String eName = (enemy != null) ? enemy.name : "Враг";
+
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setBackgroundDrawable(box(0xF8E2F0D9, 0xFF0F380F, 10));
+                  card.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+                  final TextView st = new TextView(this);
+                  st.setText("⚔️ БОЙ: " + eName + " (HP 60)  VS  Ты (HP " + project.heroHp + ")");
+                  st.setTextColor(0xFF0F380F);
+                  st.setTextSize(12);
+                  st.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                  card.addView(st);
+
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
+                  rLp.topMargin = dp(10);
+
+                  TextView atk = makeBtn("⚡ АТАКА", 0xFF306230, Color.WHITE, 12);
+                  atk.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          SoundFX.play(SoundFX.SFX_HIT);
+                          eHp[0] = Math.max(0, eHp[0] - 25);
+                          if (eHp[0] == 0) {
+                              SoundFX.play(SoundFX.SFX_WIN);
+                              if (enemy != null && enemy.setFlag != null && enemy.setFlag.length() > 0) {
+                                  project.activeFlags.add(enemy.setFlag);
+                              }
+                              dlg.dismiss();
+                              Toast.makeText(MainActivity.this, "Победа над " + eName + "!", Toast.LENGTH_SHORT).show();
+                          } else {
+                              project.heroHp = Math.max(10, project.heroHp - 10);
+                              st.setText("⚔️ " + eName + " (HP " + eHp[0] + ")  VS  Ты (HP " + project.heroHp + ")");
+                          }
+                      }
+                  });
+                  LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                  aLp.rightMargin = dp(6);
+                  row.addView(atk, aLp);
+
+                  TextView run = makeBtn("🏃 БЕГ", 0xFF8BAC0F, 0xFF0F380F, 12);
+                  run.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) { dlg.dismiss(); }
+                  });
+                  row.addView(run, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+                  card.addView(row, rLp);
+
+                  showCentered(dlg, card, 0.72f);
+              }
+
+              private Dialog makeDialog() {
+                  Dialog d = new Dialog(this);
+                  d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                  if (d.getWindow() != null) d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                  return d;
+              }
+
+              private void showCentered(Dialog d, View v, float frac) {
+                  d.setContentView(v);
+                  if (d.getWindow() != null) {
+                      int w = (int) (getResources().getDisplayMetrics().widthPixels * frac);
+                      d.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  }
+                  d.show();
+              }
+
+              private TextView makeBtn(String text, int bg, int fg, int sp) {
+                  TextView tv = new TextView(this);
+                  tv.setText(text);
+                  tv.setTextColor(fg);
+                  tv.setTextSize(sp);
+                  tv.setSingleLine(true);
+                  tv.setTypeface(null, Typeface.BOLD);
+                  tv.setGravity(Gravity.CENTER);
+                  tv.setBackgroundDrawable(box(bg, 0x55FFFFFF, 8));
+                  return tv;
+              }
+
+              private TextView makeDpad(String s) {
+                  TextView tv = new TextView(this);
+                  tv.setText(s);
+                  tv.setTextColor(Color.WHITE);
+                  tv.setTextSize(15);
+                  tv.setGravity(Gravity.CENTER);
+                  tv.setBackgroundDrawable(box(0xCC222938, 0x88FFFFFF, 6));
+                  return tv;
+              }
+
+              private TextView makeRoundBtn(String s, int bg) {
+                  TextView tv = new TextView(this);
+                  tv.setText(s);
+                  tv.setTextColor(Color.WHITE);
+                  tv.setTextSize(16);
+                  tv.setTypeface(null, Typeface.BOLD);
+                  tv.setGravity(Gravity.CENTER);
+                  GradientDrawable g = new GradientDrawable();
+                  g.setShape(GradientDrawable.OVAL);
+                  g.setColor(bg);
+                  g.setStroke(dp(2), 0xAAFFFFFF);
+                  tv.setBackgroundDrawable(g);
+                  return tv;
+              }
+
+              private GradientDrawable box(int fill, int stroke, int radDp) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(fill);
+                  g.setCornerRadius(dp(radDp));
+                  g.setStroke(dp(1), stroke);
+                  return g;
+              }
+
+              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GBA-Prompt-Forge-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
